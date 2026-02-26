@@ -4,8 +4,37 @@
 # Licensed under the Apache License, Version 2.0.
 
 """
-Evaluate a policy on an environment by running rollouts and computing metrics.
-(SOMA-Enhanced Version: Robust Key Detection + Encore)
+SOMA: Self-Organizing Memory Agent
+==================================
+
+Description:
+------------
+This module implements the evaluation pipeline for the SOMA-enhanced robotic policies. 
+It integrates the standard LeRobot rollout loop with SOMA's advanced cognitive framework, 
+facilitating real-time task decomposition, temporal retry mechanisms, and rollback 
+(Encore) strategies for anomalous state recovery. 
+
+# Example 1: Standard LeRobot Eval (SOMA disabled)
+python soma_eval.py   
+    --policy.path=/path/to/policy
+    --env.type=libero   
+    --env.task=libero_soma   
+    --eval.batch_size=1   
+    --eval.n_episodes=199 
+    --rename_map="{'agentview_image':'observation.images.empty_camera_0'}"
+
+# Example 2: SOMA Enabled with Custom VLM settings
+python soma_eval.py \
+    --enable_soma \
+    --vlm_api_key "sk-xxxxxx" \
+    --vlm_base_url "https://api.your-provider.com/v1" \
+    --vlm_model_id "your-model-id" \
+    --policy.path=/path/to/policy
+    --env.type=libero   
+    --env.task=libero_soma   
+    --eval.batch_size=1   
+    --eval.n_episodes=199 
+    --rename_map="{'agentview_image':'observation.images.empty_camera_0'}"
 """
 
 import concurrent.futures as cf
@@ -78,34 +107,20 @@ except ImportError:
 try:
     from soma_control_flow import RollbackState, TaskDecomposeState, KeyStepRetryState
 except ImportError:
-    # 如果没有这个文件，为了防止报错，可以定义简单的 Mock 类或者报错
     logging.error("Missing soma_control_flow.py! Advanced control disabled.")
     RollbackState = None
     TaskDecomposeState = None
     KeyStepRetryState = None
+
 # ==============================================================================
 # Helper Functions
 # ==============================================================================
-def _extract_json(text: str) -> dict | None:
-    try:
-        return json.loads(text)
-    except Exception:
-        pass
-    start = text.find("{")
-    end = text.rfind("}")
-    if 0 <= start < end:
-        try:
-            return json.loads(text[start:end+1])
-        except Exception:
-            return None
-    return None
-
 def find_visual_key(observation: dict) -> Optional[str]:
     """
     Helper to robustly find the primary image key in observation.
     Must ensure the value is actually a Tensor/Array, not a dictionary.
     """
-    # 候选键名列表
+    # Candidate key name list
     priority_keys = [
         "observation.images.image", 
         "observation.images.agentview_image", 
@@ -115,36 +130,33 @@ def find_visual_key(observation: dict) -> Optional[str]:
         "image"
     ]
     
-    # 1. 优先检查标准键名，且必须包含有效数据
+    # 1. Prioritize checking standard keys, and they must contain valid data
     for k in priority_keys:
         if k in observation:
             val = observation[k]
-            # 排除字典，只接受 Tensor 或 Numpy
+            # Exclude dictionaries, only accept Tensor or Numpy
             if not isinstance(val, dict) and hasattr(val, "shape"):
                 return k
     
-    # 2. 兜底搜索：寻找任何看起来像图像的 4D/3D 张量
+    # 2. Fallback search: look for any 4D/3D tensor that looks like an image
     for k, v in observation.items():
-        # 排除字典
+        # Exclude dictionaries
         if isinstance(v, dict): 
             continue
             
-        # 检查是否是 Tensor/Numpy
+        # Check if it is a Tensor/Numpy array
         is_tensor = isinstance(v, torch.Tensor) or isinstance(v, np.ndarray)
         if not is_tensor:
             continue
             
-        # 检查维度 (B,C,H,W) 或 (C,H,W)
+        # Check dimensions (B,C,H,W) or (C,H,W)
         if v.ndim in [3, 4]:
-            # 简单的名称过滤，防止选中 state
+            # Simple name filtering to prevent selecting state
             if "image" in k or "rgb" in k or "pixel" in k:
                 return k
                 
     return None
 
-# ==============================================================================
-# Helper Functions (Critical Fixes)
-# ==============================================================================
 def extract_task_from_env(env, env_idx=0) -> str:
     """
     Robust task description extraction.
@@ -214,14 +226,14 @@ def find_visual_obs(obs):
     return None, None
 
 # ==============================================================================
-# Rollout Logic (Fixed SOMA Flow)
+# Rollout Logic
 # ==============================================================================
 def rollout(
     env: gym.vector.VectorEnv,
     policy: PreTrainedPolicy,
     preprocessor: PolicyProcessorPipeline[dict[str, Any], dict[str, Any]],
     postprocessor: PolicyProcessorPipeline[PolicyAction, PolicyAction],
-    soma_agent: Optional[SOMAAgent],
+    soma_agent: Optional[SOMAAgent], # type: ignore
     seeds: list[int] | None = None,
     return_observations: bool = False,
     render_callback: Callable[[gym.vector.VectorEnv], None] | None = None,
@@ -244,8 +256,8 @@ def rollout(
     if render_callback is not None:
         render_callback(env)
 
-    # === [CTRL 1] 初始化高级控制器 ===
-    # 只要 RollbackState 导入成功，就启用高级控制
+    # === [CTRL 1] Initialize Advanced Controllers ===
+    # Enable advanced control as long as RollbackState is successfully imported
     use_advanced_ctrl = (RollbackState is not None)
     rollback_ctrl = None
     task_ctrl = None
@@ -255,13 +267,14 @@ def rollout(
         rollback_ctrl = RollbackState()
         task_ctrl = TaskDecomposeState()
         retry_ctrl = KeyStepRetryState()
+        print(colored("[CTRL] Advanced Control ENABLED: Rollback + Task Decomposition + Key Step Retry", "green"))
 
-    # 获取初始任务描述
+    # Get the initial task description
     base_task_desc = task_prompt or extract_task_from_env(env, 0)
     current_task_desc = base_task_desc
     logging.info(f"Current Task: {current_task_desc}")
 
-    # 初始关键帧保存逻辑 (Init Keyframe)
+    # Initial keyframe saving logic (Init Keyframe)
     if keyframes_dir_init:
         try:
             vis_key, vis_val = find_visual_obs(observation) # CPU numpy state
@@ -309,12 +322,12 @@ def rollout(
         observation = preprocess_observation(observation)
         if return_observations: all_observations.append(deepcopy(observation))
 
-        # === [CTRL 2] 动态更新任务描述 (Task Decomposition) ===
+        # === [CTRL 2] Dynamically update task description (Task Decomposition) ===
         if use_advanced_ctrl:
-            # 如果有子任务队列，获取当前子任务；否则使用默认任务
+            # If there is a subtask queue, get the current subtask; otherwise use default
             current_task_desc = task_ctrl.current_task(default_task=base_task_desc)
 
-        # [功能] 每5帧保存一次关键帧 (Periodic Keyframe)
+        # [Feature] Save keyframe every 5 frames (Periodic Keyframe)
         if keyframes_dir_periodic and (step % 5 == 0):
             try:
                 vis_key, vis_val = find_visual_obs(observation)
@@ -331,10 +344,9 @@ def rollout(
             except Exception as e:
                 logging.warning(f"Failed to save periodic keyframe: {e}")
 
-        # =========================================================
+
         # [SOMA] Perception & Control Flag Parsing
-        # =========================================================
-        # 注意：回退期间不触发 SOMA 感知
+        # Note: Do not trigger SOMA perception during rollback
         is_rolling_back = (use_advanced_ctrl and rollback_ctrl.active)
         should_perceive = (step % 10 == 0) and (not is_rolling_back) and (soma_agent is not None)
         
@@ -372,29 +384,29 @@ def rollout(
                     updated_batch = einops.repeat(processed_tensor, "c h w -> b c h w", b=env.num_envs).to(vis_val.device)
                     observation[vis_key] = updated_batch
                     
-                    # 更新 Prompt (如果 VLM 给了 refined_task)
+                    # Update Prompt (if VLM provided a refined_task)
                     if refined_task_from_vlm:
-                        # 仅当没有启用多阶段任务拆分时，才覆盖当前任务
-                        # 如果启用了任务拆分，优先使用 task_ctrl 的逻辑
+                        # Override current task only if multi-stage task decomposition is NOT active
+                        # If task splitting is active, prioritize task_ctrl logic
                         if not (use_advanced_ctrl and task_ctrl.subtasks):
                             current_task_desc = refined_task_from_vlm
 
-                    # === [CTRL 3] 处理 SOMA Flags ===
+                    # === [CTRL 3] Handle SOMA Flags ===
                     if use_advanced_ctrl:
-                        # A. 触发回退 (Encore)
+                        # A. Trigger Rollback (Encore)
                         if flags.get("encore", False):
                             rollback_ctrl.start_from_accumulated(
                                 accumulated_actions, 
-                                reverse_steps=40,   # CALVIN/LIBERO 推荐值
-                                buffer_steps=20,    # 缓冲步数
+                                reverse_steps=40,   # Recommended value for CALVIN/LIBERO
+                                buffer_steps=20,    # Buffer steps
                                 reason="SOMA_Encore"
                             )
                         
-                        # B. 更新任务链 (Subtasks)
+                        # B. Update Task Chain (Subtasks)
                         if "subtasks" in flags:
                             task_ctrl.update_from_control_flags(flags)
                         
-                        # C. 关键步重试参数
+                        # C. Key Step Retry Parameters
                         if "key_steps" in flags:
                             retry_ctrl.update_from_control_flags(flags)
 
@@ -403,29 +415,51 @@ def rollout(
 
         # Inject Task & Preprocess
         observation = add_envs_task(env, observation, task_desc=current_task_desc)
+        if 'observation.robot_state' in observation and isinstance(observation['observation.robot_state'], dict):
+            robot_state = observation['observation.robot_state']
+            
+            # 1. Extract true tensor data (pos and qpos)
+            joints_pos = robot_state['joints']['pos']      # Shape e.g.: [1, 7]
+            gripper_qpos = robot_state['gripper']['qpos']  # Shape e.g.: [1, 2]
+            
+            # 2. Unify conversion to float32 data type commonly used by models
+            joints_pos = joints_pos.float()
+            gripper_qpos = gripper_qpos.float()
+            
+            # 3. Extract the first finger state of the gripper to represent the open/close degree, so 7 + 1 exactly = 8
+            # Using [..., 0:1] slice maintains dimensions, e.g., turning [1, 2] into [1, 1]
+            gripper_state = gripper_qpos[..., 0:1]
+            
+            # 4. Concatenate!
+            flat_state = torch.cat([joints_pos, gripper_state], dim=-1)
+            
+            # 5. Assign to the key expected by the model
+            observation['observation.state'] = flat_state
+            
+            # 6. Clean up old data to prevent preprocessor errors
+            del observation['observation.robot_state']
         observation = preprocessor(observation)
 
-        # =========================================================
         # [CTRL 4] Action Generation (Priority: Rollback > Policy)
-        # =========================================================
         action_numpy = None
         
         if use_advanced_ctrl and rollback_ctrl.active:
-            # Case A: 控制器接管 (倒车或缓冲)
-            # step_action 会自动处理 Reverse -> Buffer -> Done 状态流转
+            # Case A: Controller takeover (Reverse or Buffer)
+            # step_action will automatically handle Reverse -> Buffer -> Done state transitions
             action_numpy = rollback_ctrl.step_action(env.num_envs)
             
-            # 重要：回退期间清空累积动作，防止逻辑错误
+            # Important: Clear accumulated actions during rollback to prevent logic errors
             accumulated_actions.fill(0.0)
             
         else:
-            # Case B: 正常 Policy 执行
+            # Case B: Normal Policy Execution
             with torch.inference_mode():
+                # print("Currently available observation keys:", observation.keys())
                 action = policy.select_action(observation)
             action = postprocessor(action)
             action_numpy = action.to("cpu").numpy()
             
-            # 累积动作 (用于未来的回退计算)
+            # Accumulate actions (for future rollback calculation)
             if action_numpy.shape[1] >= action_dim:
                 accumulated_actions += action_numpy[:, :action_dim]
 
@@ -433,23 +467,21 @@ def rollout(
         observation, reward, terminated, truncated, info = env.step(action_numpy)
         if render_callback is not None: render_callback(env)
 
-        # =========================================================
         # [CTRL 5] Post-Step Logic (Task Advance & Retry)
-        # =========================================================
         if "final_info" in info:
             final_info = info["final_info"]
             successes = final_info["is_success"].tolist() if isinstance(final_info, dict) else [False]*env.num_envs
         else:
             successes = [False] * env.num_envs
         
-        # 简化判定：任一环境成功即视为成功 (Eval 模式)
+        # Simplified judgement: Any environment succeeding counts as success (Eval mode)
         is_success_any = any(successes)
 
         if use_advanced_ctrl:
-            # A. 尝试推进子任务
+            # A. Attempt to advance subtasks
             task_ctrl.maybe_advance(success_any=is_success_any)
 
-            # B. 检查是否超时需要强制重试
+            # B. Check if timeout requires forced retry
             if retry_ctrl.should_trigger(step=step, success_any=is_success_any):
                 retry_ctrl.mark_triggered()
                 rollback_ctrl.start_from_accumulated(
@@ -491,7 +523,6 @@ def rollout(
 # ==============================================================================
 # Eval Wrappers
 # ==============================================================================
-
 class TaskMetrics(TypedDict):
     sum_rewards: list[float]
     max_rewards: list[float]
@@ -506,7 +537,7 @@ def eval_policy(
     policy: PreTrainedPolicy,
     preprocessor: PolicyProcessorPipeline,
     postprocessor: PolicyProcessorPipeline,
-    soma_agent: Optional[SOMAAgent],
+    soma_agent: Optional[SOMAAgent], # type: ignore
     n_episodes: int,
     max_episodes_rendered: int = 0,
     videos_dir: Path | None = None,
@@ -534,12 +565,12 @@ def eval_policy(
         elif isinstance(env, gym.vector.AsyncVectorEnv):
             ep_frames.append(np.stack(env.call("render")[:n_to_render]))
 
-    # [修改点 3] 确保根目录存在
+    # Ensure root directory exists
     if max_episodes_rendered > 0 and videos_dir:
         (videos_dir / "frame_finish").mkdir(parents=True, exist_ok=True)
         (videos_dir / "keyframes").mkdir(parents=True, exist_ok=True)
         (videos_dir / "soma_debug").mkdir(parents=True, exist_ok=True)
-        # (videos_dir / "keyframes_periodic").mkdir(parents=True, exist_ok=True) # 新增
+        # (videos_dir / "keyframes_periodic").mkdir(parents=True, exist_ok=True) # Added
 
     progbar = trange(n_batches, desc="Eval Batch", disable=inside_slurm())
     for batch_ix in progbar:
@@ -547,14 +578,14 @@ def eval_policy(
         
         seeds = range(start_seed + batch_ix*env.num_envs, start_seed + (batch_ix+1)*env.num_envs) if start_seed else None
         
-        # [修改点 4] 构建当前 Episode 的调试路径
+        # Construct debug path for the current Episode
         current_debug_dir = None
         current_periodic_dir = None
         
         if videos_dir and n_episodes_rendered < max_episodes_rendered:
-            # SOMA 调试图路径
+            # SOMA debug image path
             current_debug_dir = videos_dir / "soma_debug"
-            # 每5帧关键帧路径
+            # Keyframe path every 5 frames
             current_periodic_dir = videos_dir / "keyframes"
             current_periodic_dir.mkdir(parents=True, exist_ok=True)
 
@@ -569,7 +600,7 @@ def eval_policy(
             render_callback=render_frame if max_episodes_rendered > 0 else None,
             task_prompt=task_prompt,
             keyframes_dir_init=(videos_dir / "keyframes_init") if videos_dir else None,
-            # 传递参数
+            # Pass parameters
             soma_debug_dir=current_debug_dir,
             keyframes_dir_periodic=current_periodic_dir,
             n_episodes_rendered=n_episodes_rendered
@@ -586,7 +617,7 @@ def eval_policy(
         batch_successes = einops.reduce((rollout_data["success"] * mask), "b n -> b", "any")
         all_successes.extend(batch_successes.tolist())
 
-        # Video Saving (保持上一轮的增强版逻辑)
+        # Video Saving (Keeps the enhanced logic from the previous iteration)
         if max_episodes_rendered > 0 and len(ep_frames) > 0:
             stacked = np.stack(ep_frames, axis=1)
             batch_succ_list = [bool(x) for x in batch_successes.flatten().tolist()]
@@ -614,6 +645,7 @@ def eval_policy(
         "episode_media": episode_media_records
     }
     return info
+
 def eval_one(env, policy, preprocessor, postprocessor, soma_agent, n_episodes, max_episodes_rendered, videos_dir, return_episode_data, start_seed, task_prompt, **kwargs):
     res = eval_policy(
         env, policy, preprocessor, postprocessor, soma_agent,
@@ -701,22 +733,34 @@ def eval_main(cfg: EvalPipelineConfig):
     device = get_safe_torch_device(cfg.policy.device)
     set_seed(cfg.seed)
 
-    # 1. [SOMA] Init
-    logging.info("Initializing SOMA Agent...")
-    soma_config = {
-        # "device": str(device),
-        "sam3_base_url": "http://127.0.0.1:5001",  # 指向你的 sam3_service 地址
-        "memory_dir": str(Path(cfg.experience_dir) / "experience_db"),
-        # "vlm_api_key": "sk-dJ9PDHKGeP7xfsO4Zv7jNw", 
-        # "vlm_base_url": "https://models.sjtu.edu.cn/api/v1"
-        "vlm_api_key": "sk-c2649c021fd945c88ec8b11cdefebcb6",
-        "vlm_base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    }
     soma_agent = None
-    if SOMAAgent:
-        try: soma_agent = SOMAAgent(soma_config)
-        except Exception as e: logging.error(f"SOMA Init Failed: {e}")
+    
+    # Check if SOMA should be enabled via environment variable
+    enable_soma = os.environ.get("ENABLE_SOMA", "false").lower() == "true"
+
+    if enable_soma and SOMAAgent:
+        logging.info("Initializing SOMA Agent...")
+        # Retrieve VLM config from environment variables (set by our CLI parser)
+        vlm_api_key = os.environ.get("SOMA_VLM_API_KEY", "sk-c2649c021fd945c88ec8b11cdefebcb6")
+        vlm_base_url = os.environ.get("SOMA_VLM_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        vlm_model_id = os.environ.get("SOMA_VLM_MODEL_ID", "qwen3-vl-32b-instruct")
+
+        soma_config = {
+            "sam3_base_url": "http://127.0.0.1:5001",  # Point to your sam3_service address
+            "memory_dir": str(Path(cfg.experience_dir) / "experience_db"),
+            "vlm_api_key": vlm_api_key,
+            "vlm_base_url": vlm_base_url,
+            "model_id": vlm_model_id
+        }
         
+        try: 
+            soma_agent = SOMAAgent(soma_config)
+            logging.info(f"SOMA Agent initialized with model: {vlm_model_id}")
+        except Exception as e: 
+            logging.error(f"SOMA Init Failed: {e}")
+    else:
+        logging.info("SOMA Agent is DISABLED for this run.")
+
     # 2. Init LeRobot (Original Args)
     logging.info("Making environment.")
     envs = make_env(cfg.env, n_envs=cfg.eval.batch_size, use_async_envs=cfg.eval.use_async_envs)
@@ -755,5 +799,33 @@ def eval_main(cfg: EvalPipelineConfig):
     with open(Path(cfg.output_dir) / "eval_info.json", "w") as f:
         json.dump(info, f, indent=2)
 
+
 if __name__ == "__main__":
+    import argparse
+    import sys
+    
+    # 1. First, parse out our custom SOMA arguments
+    custom_parser = argparse.ArgumentParser(add_help=False)
+    
+    # SOMA Enable Flag
+    custom_parser.add_argument("--enable_soma", action="store_true", help="Enable the SOMA Agent")
+    
+    # VLM Config Arguments
+    custom_parser.add_argument("--vlm_api_key", type=str, default="", help="API Key for the VLM")
+    custom_parser.add_argument("--vlm_base_url", type=str, default="", help="Base URL for the VLM API")
+    custom_parser.add_argument("--vlm_model_id", type=str, default="", help="Model ID for the VLM")
+    
+    custom_args, remaining_argv = custom_parser.parse_known_args()
+    
+    # 2. Inject these parameters into environment variables so deep functions can access them
+    if custom_args.enable_soma: os.environ["ENABLE_SOMA"] = "true"
+    if custom_args.vlm_api_key: os.environ["SOMA_VLM_API_KEY"] = custom_args.vlm_api_key
+    if custom_args.vlm_base_url: os.environ["SOMA_VLM_BASE_URL"] = custom_args.vlm_base_url
+    if custom_args.vlm_model_id: os.environ["SOMA_VLM_MODEL_ID"] = custom_args.vlm_model_id
+    
+    # 3. Overwrite sys.argv to remove our custom arguments. 
+    # This prevents LeRobot's strict Tyro/Draccus configuration parser from throwing an "Unrecognized argument" error.
+    sys.argv = [sys.argv[0]] + remaining_argv
+
+    # 4. Trigger the standard LeRobot entry point
     eval_main()
