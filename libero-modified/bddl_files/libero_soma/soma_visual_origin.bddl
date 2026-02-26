@@ -1,0 +1,102 @@
+(define (problem LIBERO_Tabletop_Manipulation)
+  (:domain robosuite)
+  (:language "Pick up the red bowl bowl on the Center of the cross formation and place it on the plate")
+
+  (:regions
+    ;; --- 1. 十字中心 (Center) ---
+    (cross_center_region
+        (:target main_table)
+        (:ranges (
+            (-0.05 -0.05 0.05 0.05) ; 中心点不变
+          )
+        )
+    )
+
+    ;; --- 2. 十字上方 (Top/Back) ---
+    ;; 向后推远 (X 变大)
+    (cross_top_region
+        (:target main_table)
+        (:ranges (
+            (0.12 -0.05 0.16 0.05) ; 之前是 0.08，现在拉远到 0.20
+          )
+        )
+    )
+
+    ;; --- 3. 十字下方 (Bottom/Front) ---
+    ;; 向前拉近 (X 变小/负数)
+    (cross_bottom_region
+        (:target main_table)
+        (:ranges (
+            (-0.2 -0.05 -0.18 0.05) ; 之前是 -0.16，现在拉近到 -0.25 (靠近底座)
+          )
+        )
+    )
+
+    ;; --- 4. 十字左侧 (Left) ---
+    ;; 向左拉开 (Y 变大)
+    (cross_left_region
+        (:target main_table)
+        (:ranges (
+            (-0.05 0.12 0.05 0.16) ; 之前是 0.08，现在拉开到 0.25
+          )
+        )
+    )
+
+    ;; --- 5. 十字右侧 (Target) ---
+    ;; 向右拉开 (Y 变小/负数)
+    (cross_right_region
+        (:target main_table)
+        (:ranges (
+            (-0.05 -0.14 0.05 -0.12) ; 之前是 -0.16，现在拉开到 -0.35 (非常靠右)
+          )
+        )
+    )
+
+    ;; --- 6. 目标存放区 (盘子) ---
+    ;; [重要修改] 移到里底座更近的地方 (X 为负数)
+    ;; 放在左下角，避免和 Bottom 区域的碗冲突
+    (plate_storage_region
+        (:target main_table)
+        (:ranges (
+            (0.1 0.15 0.20 0.25) ; X: -0.35 (极近), Y: 0.25 (左侧)
+          )
+        )
+    )
+  )
+
+  (:fixtures
+    main_table - table
+  )
+
+  (:objects
+    red_bowl_1 red_bowl_2 red_bowl_3 red_bowl_4 red_bowl_5 - red_bowl
+    white_bowl_1 white_bowl_2 - white_bowl
+    plate_1 - plate
+  )
+
+  (:obj_of_interest
+    ;;akita_black_bowl_target
+    red_bowl_1
+    ;;white_bowl_1
+    plate_1
+  )
+
+  (:init
+    ;; 目标碗：最左侧
+    (On red_bowl_5   main_table_cross_left_region)
+
+    ;; 干扰碗
+    (On red_bowl_2 main_table_cross_right_region)
+    (On red_bowl_1 main_table_cross_center_region)
+    (On red_bowl_3 main_table_cross_top_region)
+    (On red_bowl_4 main_table_cross_bottom_region)
+
+    ;; 盘子
+    (On plate_1 main_table_plate_storage_region)
+  )
+
+  (:goal
+    ;;(And (On akita_black_bowl_target plate_1))
+    (And (On red_bowl_1 plate_1))
+  )
+)
