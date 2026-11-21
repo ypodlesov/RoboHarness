@@ -19,7 +19,7 @@
 *Here, we demonstrate how RoboHarness preceive visual imput and retrival historical experience to handle iamge/task prompt without requiring VLA fine-tuning, leading to a higher success rate.*
 
 <div align="center">
-  <img src="docs/framework.jpg" alt="RoboHarness Framework" width="800"/>
+  <img src="assets/framework.jpg" alt="RoboHarness Framework" width="800"/>
   <br/>
   <p><sub><b>Figure 1:</b> RoboHarness Framework.</sub></p>
 </div>
