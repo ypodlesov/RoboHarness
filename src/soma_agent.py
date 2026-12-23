@@ -24,7 +24,7 @@ Always call `wait_until_done()` before script termination to ensure async logs a
 """
 
 import logging
-import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, Tuple, Optional
 import numpy as np
 from PIL import Image
@@ -60,7 +60,6 @@ class SOMAAgent:
         """
         self.cfg = config
         self.device = config.get("device", "cuda")
-        self.log_threads = []
         
         logging.info("========== Initializing SOMA Agent (Service Mode) ==========")
 
@@ -102,6 +101,7 @@ class SOMAAgent:
             vlm_client=self.vlm,
             # base_dir=config.get("memory_dir", "./soma_memory")
         )
+        self.log_worker = ThreadPoolExecutor(max_workers=1)
         
         logging.info("========== SOMA Agent Ready ==========")
 
@@ -109,6 +109,8 @@ class SOMAAgent:
         """
         Called at the beginning of an episode: Execute RAG retrieval.
         """
+        self.perception.visual_tool_steps = 0
+        self.perception.retry_count = 0
         try:
             # Ensure it is an RGB PIL Image
             if isinstance(init_frame, np.ndarray):
@@ -158,34 +160,17 @@ class SOMAAgent:
         """
         Called at the end of an episode: Asynchronously record logs.
         """
-        def _log_worker():
-            try:
-                self.logger.log_episode(
-                    task_desc=task_desc,
-                    success=success,
-                    video_path=video_path,
-                    keyframe_path=keyframe_path,
-                    frames=None, # Let the logger read video/image files on its own
-                    additional_info=kwargs
-                )
-            except Exception as e:
-                logging.error(f"[SOMA] Async Log Failed: {e}")
-            
-        # Start background thread for writing, non-blocking to the main process
-        t = threading.Thread(target=_log_worker, daemon=True)
-        t.start()
-        self.log_threads.append(t)
+        self.log_worker.submit(
+            self.logger.log_episode,
+            task_desc=task_desc,
+            success=success,
+            video_path=video_path,
+            keyframe_path=keyframe_path,
+            additional_info=kwargs or None,
+        )
     
     def wait_until_done(self):
         """
         [New] Call before the main program exits to ensure all async logs are safely written to disk.
         """
-        if not self.log_threads:
-            return
-        
-        logging.info(f"⏳ Waiting for {len(self.log_threads)} SOMA logging tasks to complete...")
-        for t in self.log_threads:
-            if t.is_alive():
-                t.join() # Block until the thread finishes execution
-        self.log_threads = []
-        logging.info("✅ All experiences have been safely stored.")
+        self.log_worker.shutdown(wait=True)

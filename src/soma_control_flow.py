@@ -22,7 +22,7 @@ Key Components:
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, List
+from typing import Any
 
 import numpy as np
 
@@ -69,7 +69,7 @@ class RollbackState:
         
         # Calculate the reverse step vector. 
         # The denominator is clamped to 1 to prevent division by zero.
-        self.reverse_action = -accumulated_actions / max(1, self.reverse_steps_total)
+        self.reverse_action = np.clip(-accumulated_actions / max(1, self.reverse_steps_total), -1, 1)
         self.reason = reason
         
         logging.warning(
@@ -135,19 +135,17 @@ class KeyStepRetryState:
     def update_from_control_flags(self, control_flags: dict[str, Any]):
         """Updates internal thresholds based on external control signals."""
         ks = control_flags.get("key_steps")
-        if isinstance(ks, dict) and "start" in ks and "end" in ks:
-            self.key_steps = {
-                "start": int(ks.get("start", 0)),
-                "end": int(ks.get("end", 0)),
-                "timeout_grace": int(ks.get("timeout_grace", 0)),
-            }
+        if not isinstance(ks, dict):
+            return
+        start, end, grace = ks.get("start"), ks.get("end"), ks.get("timeout_grace", 0)
+        if not all(type(value) is int for value in (start, end, grace)) or not (0 <= start < end and grace >= 0):
+            logging.warning("Ignoring invalid key_steps: %r", ks)
+            return
+        window = {"start": start, "end": end, "timeout_grace": grace}
+        if self.key_steps != window:
+            self.key_steps = window
             self.armed = True
-            self.triggered = False  # Reset the trigger flag upon updating configurations
-
-        # Support forced retry overrides from control flags
-        if control_flags.get("key_step_retry") is True:
-            self.armed = True
-            # Note: Do not immediately trigger; wait for the next evaluation step
+            self.triggered = False
 
     def should_trigger(self, *, step: int, success_any: bool) -> bool:
         """Evaluates whether a retry should be triggered based on current progress and time."""
@@ -177,62 +175,53 @@ class KeyStepRetryState:
         self.key_steps = {"start": 0, "end": 0, "timeout_grace": 0}
 
 
+@dataclass(frozen=True)
+class Subtask:
+    goal: str
+    desc: str
+    max_steps: int = 280
+
+
 @dataclass
 class TaskDecomposeState:
-    """
-    Manages the sequential progression of decomposed subtasks. Includes temporal 
-    smoothing to prevent premature advancement caused by transient success signals.
-    """
-    subtasks: List[str] = field(default_factory=list)
+    subtasks: list[Subtask] = field(default_factory=list)
     subtask_idx: int = 0
-    
-    # Success counter to prevent task jitter from sensor noise
-    success_hold_steps: int = 0 
+    success_hold_steps: int = 0
 
-    def update_from_control_flags(self, control_flags: dict[str, Any]):
-        """Updates the subtask sequence if a new sequence is provided."""
-        sts = control_flags.get("subtasks")
-        if isinstance(sts, list) and all(isinstance(x, str) for x in sts) and len(sts) > 0:
-            # Update internal state only if the newly provided task sequence differs
-            if sts != self.subtasks:
-                self.subtasks = sts
-                self.subtask_idx = 0
-                self.success_hold_steps = 0
-                logging.info(f"[CTRL] TaskDecompose Sequence Updated | Steps: {len(sts)} | Initial: {sts[0]}")
-
-    def current_task(self, default_task: str) -> str:
-        """Returns the active subtask or falls back to the default task."""
-        if self.subtasks and 0 <= self.subtask_idx < len(self.subtasks):
+    @property
+    def current(self) -> Subtask | None:
+        if self.subtask_idx < len(self.subtasks):
             return self.subtasks[self.subtask_idx]
-        return default_task
+        return None
 
-    def maybe_advance(self, *, success_any: bool):
-        """
-        Advances the task index upon successful execution.
-        
-        Note: In vectorized environments, `success_any=True` advances the sequence if 
-        at least one environment succeeds. This is standard for evaluation but requires 
-        caution if utilized during parallel training.
-        """
-        if not self.subtasks:
-            return
+    def update_from_control_flags(self, flags: dict[str, Any], goals: dict[str, str]) -> bool:
+        proposed = flags.get("subtasks")
+        if self.subtasks or not goals or not isinstance(proposed, list) or len(proposed) != len(goals):
+            return False
+        steps = []
+        for item in proposed:
+            if not isinstance(item, dict):
+                return False
+            goal, desc = item.get("goal"), item.get("desc")
+            if not isinstance(goal, str) or goal not in goals or not isinstance(desc, str) or not desc.strip():
+                return False
+            steps.append(Subtask(goal, desc.strip()))
+        if {step.goal for step in steps} != goals.keys():
+            return False
+        self.subtasks = steps
+        return True
 
-        if success_any:
-            # Implement a hold counter to filter out transient false-positive success signals
+    def maybe_advance(self, metrics: dict, *, timed_out: bool = False) -> bool:
+        current = self.current
+        if current is None:
+            return False
+        if bool(np.asarray(metrics.get(f"subtask_{current.goal}", False)).any()):
             self.success_hold_steps += 1
-            if self.success_hold_steps >= 2:  # Require consistent success over 2 consecutive frames
-                if self.subtask_idx < len(self.subtasks) - 1:
-                    self.subtask_idx += 1
-                    self.success_hold_steps = 0  # Reset the hold counter upon advancing
-                    logging.info(f"[CTRL] Task Advanced >>> Step {self.subtask_idx}: {self.subtasks[self.subtask_idx]}")
-                else:
-                    # Terminal subtask reached; no further advancement
-                    pass
         else:
             self.success_hold_steps = 0
-            
-    def reset(self):
-        """Clears the task sequence and resets tracking metrics."""
-        self.subtasks = []
-        self.subtask_idx = 0
+        if not timed_out and self.success_hold_steps < 2:
+            return False
+        logging.info("Subtask %s %s", current.goal, "succeeded" if self.success_hold_steps else "timed out")
+        self.subtask_idx += 1
         self.success_hold_steps = 0
+        return True

@@ -147,6 +147,9 @@ class Qwen3VLAPIClient:
         if rag_hints:
             if rag_hints.get("success_has_object_texture"): hints_str += "- Success memory has object texture available.\n"
             if rag_hints.get("failure_has_object_texture"): hints_str += "- Failure memory suggests object texture issue.\n"
+            if rag_hints.get("success_has_floor_texture"): hints_str += "- Success memory has a background texture available.\n"
+            if goals := rag_hints.get("subtask_goals"):
+                hints_str += f"- Available subtask goals: {json.dumps(goals)}. Include each goal once.\n"
 
         system_prompt = (
             "You are the visual perception cortex of a robot manipulation system (SOMA).\n"
@@ -156,12 +159,12 @@ class Qwen3VLAPIClient:
             "2. 'visual_overlay': Highlight objects (e.g. 'red cup'). Params: target_object\n"
             "3. 'replace_texture': Replace object texture from success memory. Params: target_object, source='rag_success'\n"
             "4. 'replace_background': Replace background. Params: region_prompt, source='rag_success'\n"
-            "5. 'key_step_retry': Flag to trigger key step retry in policy. Params: key_steps (optional list of steps)\n"
-            "6. 'task_decompose': Flag to trigger task decomposition in policy. Params: subtasks (optional list of subtask descriptions)\n"
-            "7. 'encore': No image modification, but refine task description. Params: refined_task\n"
+            "5. 'key_step_retry': Set a retry window. Params: key_steps (object with integer start, end, timeout_grace in episode steps)\n"
+            "6. 'task_decompose': Use only when subtask goals are supplied. Params: subtasks (ordered list of objects with goal and desc strings)\n"
+            "7. 'encore': Request a rollback when execution is stuck. Use refined_task alone for prompt-only changes.\n"
             "OUTPUT JSON: { \"reasoning\": \"...\", \"refined_task\": \"...\", \"tool_chain\": [\"tool_name_1\"], \"params\": {...} }"
             "Tips:" 
-            "1. Use 'visual_overlay' if you identify key objects. Use 'remove_distractor' if there are misleading elements. Use 'replace_texture' if success memory has better visual features. Use 'replace_background' if the background is noisy. Use 'key_step_retry' if key steps need to be retried. Use 'task_decompose' if the task should be broken down into subtasks. Use 'encore' if you want to refine the task description without modifying the image. Always provide reasoning in the output.\n"
+            "1. Use 'visual_overlay' for key objects and 'remove_distractor' for misleading objects. Use texture tools when memory has the matching asset. Always provide reasoning in the output.\n"
             "2. RAG Context and Hints can guide your decision. For example, if success memory has clear object texture but failure doesn't, consider using 'replace_texture' to enhance the current image.\n"
             "3. If the image is already clear and well-aligned with the task, you can choose to do no modification but still provide a refined task description.\n"
             "4. If use visual_overlay, replace the origin object description in refined_task with the highlighted version (e.g. 'cup' -> 'green highlighted cup') to help downstream policy attend to it. We use Green highlight by default. If use else tools, do NOT output 'highlighted' word in the task description.\n"

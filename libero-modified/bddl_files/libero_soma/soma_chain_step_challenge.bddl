@@ -1,6 +1,6 @@
-(define (problem LIBERO_Floor_Manipulation)
+(define (problem SOMA_Floor_Chaining)
   (:domain robosuite)
-  (:language Sort the items:milk and cream cheese to the basket, tomato sauce to the plate.)
+  (:language Put the milk and cream cheese in the basket.)
     (:regions
       (bin_region
           (:target floor)
@@ -95,7 +95,6 @@
   (:goal
     (And 
       (In milk_1 basket_1_contain_region)
-      ;;(On chocolate_pudding_1 plate_1)
       (In cream_cheese_1 basket_1_contain_region)
     )
   )

@@ -5,18 +5,18 @@ This script conducts a comprehensive ablation study to evaluate the impact of Re
 It simulates three levels of RAG experience (No RAG, Limited RAG, Rich RAG) and evaluates the generated perception plans using a VLM-based scoring system across multiple iterations for robustness.
 The final results, including average scores and sample plans, are saved to a JSON file for analysis.
 """
+import argparse
 import json
 import logging
+import os
+from pathlib import Path
+import re
 import statistics
-import re
-from soma_vlm import Qwen3VLAPIClient #
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
-
-import json
-import logging
-import re
 from soma_vlm import Qwen3VLAPIClient
+
+DOCS = Path(__file__).resolve().parents[1] / "docs"
+
 
 class PerceptionEvaluator:
     def __init__(self, vlm_client: Qwen3VLAPIClient):
@@ -46,7 +46,7 @@ class PerceptionEvaluator:
                 "Specific Focus: Denoise rambling verbal instructions. Use 'encore' to avoid unnecessary visual mods. Refined task must be strict 'Pick X and place in Y'.\n"
             ),
             "4_long_task_subtask": base_guideline + (
-                "Specific Focus: Task decomposition. Must use 'task_decompose' and list EXACTLY 3 atomic subtasks with correct item-receptacle pairings.\n"
+                "Specific Focus: Task decomposition. Must use 'task_decompose' and list exactly two subtasks with cream_cheese_1 and milk_1 goal IDs and correct item-receptacle pairings.\n"
             )
         }
         
@@ -106,13 +106,19 @@ class PerceptionEvaluator:
                 
         return {"Total": -1, "Reasoning": "Parse error after 3 attempts"}
     
-def run_comprehensive_ablation(iterations=3):
-    vlm = Qwen3VLAPIClient() #
+def run_comprehensive_ablation(iterations=3, output=Path("comprehensive_rag_eval.json")):
+    if iterations < 1:
+        raise ValueError("iterations must be positive")
+    api_key = os.environ.get("SOMA_VLM_API_KEY") or os.environ.get("VLM_API_KEY")
+    base_url = os.environ.get("SOMA_VLM_BASE_URL") or os.environ.get("VLM_BASE_URL")
+    if not api_key or not base_url:
+        raise ValueError("Set SOMA_VLM_API_KEY and SOMA_VLM_BASE_URL for the ablation")
+    vlm = Qwen3VLAPIClient(api_key=api_key, base_url=base_url, model_id=os.environ.get("SOMA_VLM_MODEL_ID"))
     evaluator = PerceptionEvaluator(vlm)
     
     test_cases = {
         "1_visual_overlay": {
-            "image": "/path/to/SOMA/src/experiment_step/visual/data/original.jpg",  
+            "image": str(DOCS / "visual" / "original.jpg"),
             "task": "Pick up the red bowl in the center of the cross and place it on the plate.",   
             
             # --- Simulate Experience Bank 1：No RAG ---
@@ -150,7 +156,7 @@ def run_comprehensive_ablation(iterations=3):
         },
         
         "2_distractor_remove": {
-            "image": "/path/to/SOMA/src/experiment_step/remove-distractor/data/original.jpg",  
+            "image": str(DOCS / "distractor" / "original.jpg"),
             "task": "Pick up the leftmost bowl and place it on the plate.",   
             
             "mock_no_rag": {
@@ -189,7 +195,7 @@ def run_comprehensive_ablation(iterations=3):
         },
         
         "3_noisy_prompt": {
-            "image": "/path/to/SOMA/src/experiment_step/noisy-prompt/data/original.jpg",  
+            "image": str(DOCS / "noisy-prompt" / "original.jpg"),
             "task": "Hey, umm... look down there. Can you grab that bottle? You know, the one for fries? Yeah, put it in the basket.",   
             
             "mock_no_rag": {
@@ -227,8 +233,8 @@ def run_comprehensive_ablation(iterations=3):
         },
         
         "4_long_task_subtask": {
-            "image": "/path/to/SOMA/src/experiment_step/chain-step/data/original.jpg",  
-            "task": "Sort the items: milk and cream cheese to the basket, tomato sauce to the plate.",   
+            "image": str(DOCS / "long-task" / "original.jpg"),
+            "task": "Put the milk and cream cheese in the basket.",
             
             "mock_no_rag": {
                 "context": "",
@@ -251,10 +257,9 @@ def run_comprehensive_ablation(iterations=3):
                 "context": (
                     "Warning! Past failures causes: Task chunking errors and incorrect item-receptacle associations.\n"
                     "[SUCCESS MEMORY] The policy strictly requires atomic 'Pick [item] and place it in/on [receptacle]' subtasks to execute sequentially. "
-                    "To succeed, you MUST use the 'task_decompose' tool and provide exactly these 3 subtasks in the 'subtasks' array: \n"
-                    "1. 'Pick up the cream cheese and place it in the basket.' \n"
-                    "2. 'Pick up the milk and place it in the basket.' \n"
-                    "3. 'Pick up the tomato sauce and place it on the plate.'"
+                    "To succeed, you MUST use the 'task_decompose' tool and provide exactly these two subtasks in the 'subtasks' array: \n"
+                    "1. cream_cheese_1: Pick up the cream cheese and place it in the basket.\n"
+                    "2. milk_1: Pick up the milk and place it in the basket."
                 ),
                 "hints": {
                     "success_has_object_texture": False, 
@@ -271,6 +276,9 @@ def run_comprehensive_ablation(iterations=3):
             logging.info(f"Skipping {task_type}, data not filled yet.")
             continue
             
+        if task_type == "4_long_task_subtask":
+            for key in ("mock_no_rag", "mock_limited_rag", "mock_rich_rag"):
+                data[key]["hints"]["subtask_goals"] = {"cream_cheese_1": "cream cheese in basket", "milk_1": "milk in basket"}
         logging.info(f"=== Testing Category: {task_type} (Iterations: {iterations}) ===")
         
         category_scores = {
@@ -335,11 +343,19 @@ def run_comprehensive_ablation(iterations=3):
             }
         }
         
-    with open("comprehensive_rag_eval.json", "w") as f:
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("w") as f:
         json.dump(final_report, f, indent=2, ensure_ascii=False)
     
-    logging.info("✅ All done! Results saved to comprehensive_rag_eval.json")
+    logging.info("Saved ablation results to %s", output)
+    return final_report
+
 
 if __name__ == "__main__":
-    # Defalt to 5 iterations for more robust averages
-    run_comprehensive_ablation(iterations=5)
+    logging.basicConfig(level=logging.INFO)
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--iterations", type=int, default=5)
+    cli.add_argument("--output", type=Path, default=Path("comprehensive_rag_eval.json"))
+    args = cli.parse_args()
+    run_comprehensive_ablation(args.iterations, args.output)

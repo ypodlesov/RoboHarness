@@ -26,6 +26,7 @@ from typing import Dict, List, Optional, Union
 import numpy as np
 import os
 import tempfile
+from threading import Lock
 
 def make_info_schema(
     *,
@@ -65,6 +66,7 @@ class MemoryBank:
     def __init__(self, storage_dir: Union[str, Path], dimension: int = 1168):
         self.storage_dir = Path(storage_dir)
         self.dimension = dimension
+        self._lock = Lock()
 
         self.dirs = {
             "success": self.storage_dir / "success",
@@ -125,10 +127,10 @@ class MemoryBank:
             vecs = np.empty((0, self.dimension), dtype=np.float32)
 
         self.index[partition]["vecs"] = vecs
-        self.index[partition]["meta"] = meta_list
+        self.index[partition]["meta"] = meta_list[:len(vecs)]
         logging.info(f"[MemoryBank] Loaded {partition}: {len(meta_list)} experiences.")
 
-    def _save_vectors(self, partition: str):
+    def _save_vectors(self, partition: str, vectors: np.ndarray):
         vec_path = self.dirs[partition] / "vectors.npy"
         
         # Ensure parent directories exist before writing
@@ -145,21 +147,14 @@ class MemoryBank:
         try:
             # Write vector data to the temporary file
             with os.fdopen(fd, 'wb') as f:
-                np.save(f, self.index[partition]["vecs"])
+                np.save(f, vectors)
             
             # Atomic replacement: os.replace is atomic on POSIX systems, ensuring data integrity 
             # even if the process crashes during a write operation.
             os.replace(temp_name, str(vec_path))
             
-        except Exception as e:
-            logging.error(f"[SOMA] Critical Error: Unable to save vector database {partition} - {e}")
-            if os.path.exists(temp_name):
-                os.remove(temp_name)
-
-    def _append_metadata(self, partition: str, record: dict):
-        meta_path = self.dirs[partition] / "metadata.jsonl"
-        with open(meta_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        finally:
+            Path(temp_name).unlink(missing_ok=True)
 
     def add_experience(
         self,
@@ -173,12 +168,9 @@ class MemoryBank:
     ):
         partition = "success" if success else "failure"
 
-        if isinstance(embedding, list):
-            embedding = np.array(embedding, dtype=np.float32)
-
-        if embedding.shape[0] != self.dimension:
-            logging.error(f"[MemoryBank] Write failed: Vector dimension {embedding.shape[0]} != {self.dimension}")
-            return
+        embedding = np.asarray(embedding, dtype=np.float32)
+        if embedding.shape != (self.dimension,) or not np.isfinite(embedding).all():
+            raise ValueError(f"Expected a finite {self.dimension}-dimensional memory vector")
 
         norm = np.linalg.norm(embedding)
         if norm > 1e-6:
@@ -197,12 +189,26 @@ class MemoryBank:
             "info": info if isinstance(info, dict) else make_info_schema(task_plan=get_task_plan_defaults()),
         }
 
-        current_vecs = self.index[partition]["vecs"]
-        self.index[partition]["vecs"] = np.vstack([current_vecs, embedding.reshape(1, -1)])
-        self.index[partition]["meta"].append(record)
-
-        self._append_metadata(partition, record)
-        self._save_vectors(partition)
+        with self._lock:
+            current = self.index[partition]
+            metadata = [*current["meta"], record]
+            vectors = np.vstack([current["vecs"], embedding])
+            meta_path = self.dirs[partition] / "metadata.jsonl"
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=meta_path.parent, delete=False) as file:
+                temp_path = Path(file.name)
+                try:
+                    for item in metadata:
+                        file.write(json.dumps(item, ensure_ascii=False) + "\n")
+                    file.close()
+                    self._save_vectors(partition, vectors)
+                    try:
+                        temp_path.replace(meta_path)
+                    except OSError:
+                        self._save_vectors(partition, current["vecs"])
+                        raise
+                finally:
+                    temp_path.unlink(missing_ok=True)
+            self.index[partition] = {"vecs": vectors, "meta": metadata}
     
         logging.info(f"[MemoryBank] Stored {partition} experience: {task_desc[:30]}...")
 
@@ -247,11 +253,14 @@ class MemoryBank:
             query_vector = query_vector / norm
 
         target_partitions = [partition] if partition != "all" else ["success", "failure"]
+        if top_k <= 0:
+            return []
 
         results = []
         for part in target_partitions:
-            vecs = self.index[part]["vecs"]
-            meta = self.index[part]["meta"]
+            snapshot = self.index[part]
+            vecs = snapshot["vecs"]
+            meta = snapshot["meta"]
 
             if len(vecs) == 0:
                 continue

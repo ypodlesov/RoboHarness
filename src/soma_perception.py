@@ -244,11 +244,12 @@ class PerceptionModule:
 
         rag_hints["success_has_object_texture"] = bool(successes) and _has_tex(successes[0], "object_texture_png_b64")
         rag_hints["success_has_floor_texture"] = bool(successes) and _has_tex(successes[0], "floor_texture_png_b64")
+        rag_hints["subtask_goals"] = rag_context.get("subtask_goals", {})
         rag_hints["failure_has_object_texture"] = bool(failures) and _has_tex(failures[0], "object_texture_png_b64")
         rag_hints["failure_has_floor_texture"] = bool(failures) and _has_tex(failures[0], "floor_texture_png_b64")
 
         # Define retry parameters
-        MAX_RETRIES = 0
+        MAX_RETRIES = 1
         current_attempt = 0
         final_processed_img = image.copy()
         final_refined_task = current_task
@@ -408,6 +409,7 @@ class PerceptionModule:
             verification_passed = True
             reject_reason = ""
 
+            image_modified_in_this_loop = image_modified_in_this_loop and not np.array_equal(image, temp_img)
             if image_modified_in_this_loop and allow_visual:
                 is_valid, reason = self._verify_modification(
                     original_img=image,

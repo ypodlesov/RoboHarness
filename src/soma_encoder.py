@@ -54,7 +54,7 @@ class AdvancedEmbeddingEncoder:
         try:
             self.clip_model = CLIPModel.from_pretrained(
                 vision_model_name, 
-                torch_dtype=torch.float16 if "cuda" in self.device else torch.float32
+                dtype=torch.float16 if "cuda" in self.device else torch.float32
             ).to(self.device).eval()
             self.clip_processor = CLIPProcessor.from_pretrained(vision_model_name)
         except Exception as e:
@@ -66,11 +66,13 @@ class AdvancedEmbeddingEncoder:
             self.text_tokenizer = AutoTokenizer.from_pretrained(text_model_name)
             self.text_model = AutoModel.from_pretrained(
                 text_model_name,
-                torch_dtype=torch.float16 if "cuda" in self.device else torch.float32
+                dtype=torch.float16 if "cuda" in self.device else torch.float32
             ).to(self.device).eval()
         except Exception as e:
-            logging.warning(f"Failed to load text model: {e}. Falling back to CLIP text encoder.")
-            self.text_model = None
+            raise RuntimeError(f"Could not load the MiniLM text encoder {text_model_name}") from e
+
+        if self.clip_model.config.projection_dim != 768 or self.text_model.config.hidden_size != 384 or hash_len != 16:
+            raise ValueError("The experience bank requires 768 CLIP, 384 MiniLM, and 16 task-hash features")
 
     def _l2_normalize(self, vec: np.ndarray) -> np.ndarray:
         """Applies L2 normalization to a given feature vector."""
@@ -83,7 +85,7 @@ class AdvancedEmbeddingEncoder:
             inputs = self.clip_processor(images=images, return_tensors="pt")
             inputs = {k: v.to(self.device) for k, v in inputs.items()} 
             
-            vision_features = self.clip_model.get_image_features(**inputs)
+            vision_features = self.clip_model.get_image_features(**inputs).pooler_output
             vec = vision_features.float().cpu().numpy()[0]
             
         return self._l2_normalize(vec)
@@ -95,24 +97,11 @@ class AdvancedEmbeddingEncoder:
         Utilizes LRU caching to avoid redundant forward passes for recurring tasks.
         """
         with torch.no_grad():
-            if self.text_model:
-                inputs = self.text_tokenizer([text], padding=True, truncation=True, return_tensors="pt")
-                inputs = {k: v.to(self.device) for k, v in inputs.items()}
-                
-                outputs = self.text_model(**inputs)
-                token_embeddings = outputs.last_hidden_state
-                attention_mask = inputs['attention_mask']
-                
-                # Perform mean pooling
-                input_mask_expanded = attention_mask.unsqueeze(-1).expand(token_embeddings.size()).float()
-                sum_embeddings = torch.sum(token_embeddings * input_mask_expanded, 1)
-                sum_mask = torch.clamp(input_mask_expanded.sum(1), min=1e-9)
-                text_features = sum_embeddings / sum_mask
-            else:
-                # Fallback to CLIP text encoder
-                inputs = self.clip_processor(text=[text], return_tensors="pt", padding=True)
-                inputs = {k: v.to(self.device) for k, v in inputs.items()}
-                text_features = self.clip_model.get_text_features(**inputs)
+            inputs = self.text_tokenizer([text], padding=True, truncation=True, return_tensors="pt")
+            inputs = {k: v.to(self.device) for k, v in inputs.items()}
+            token_embeddings = self.text_model(**inputs).last_hidden_state
+            mask = inputs["attention_mask"].unsqueeze(-1).float()
+            text_features = (token_embeddings * mask).sum(dim=1) / mask.sum(dim=1).clamp_min(1)
             
         vec = text_features.float().cpu().numpy()[0]
         return self._l2_normalize(vec)
@@ -136,11 +125,8 @@ class AdvancedEmbeddingEncoder:
         """
         # 1. Process Input Image
         if isinstance(image_path, str):
-            try:
-                image = Image.open(image_path).convert("RGB")
-            except Exception as e:
-                logging.warning(f"Failed to open image at {image_path}: {e}. Returning zero vector.")
-                return [0.0] * 100 
+            with Image.open(image_path) as source:
+                image = source.convert("RGB")
         else:
             image = image_path
 
