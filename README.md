@@ -273,9 +273,25 @@
 
 ---
 
+## Run the evaluator and tests
+
+Use the root [uv project](pyproject.toml) and [lockfile](uv.lock) on Linux x86-64.
+
+```bash
+uv sync --locked
+uv run --locked python -m unittest discover -s tests
+```
+
+See the [RoboHarness experiment guide](docs/experiments.md) for the custom tasks and the [SmolVLA LIBERO-PRO runbook](docs/libero-pro.md) for the Table III subset.
+
 ## Repository Structure
 ```Plaintext
 RoboHarness/
+├── .python-version                  # Shared Python patch release
+├── pyproject.toml                    # Shared evaluator dependencies
+├── uv.lock                          # Locked Python packages and wheel sources
+├── experiments/                     # Experiment settings and runners
+├── tests/                           # Evaluator unit tests
 ├── libero-modified/                  # Modified LIBERO simulation environment
 │   ├── bddl_files/libero_roboharness/       # BDDL task definitions for RoboHarness challenges
 │   │   ├── roboharness_chain_step_challenge.bddl

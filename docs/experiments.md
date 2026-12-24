@@ -2,18 +2,17 @@
 
 ## 1. Set up the evaluator
 
-Use **Python 3.13, LeRobot 0.7.1, PyTorch `2.14.1+cu126`, and torchvision `0.29.1+cu126`**. The wheels supply the CUDA 12.6 runtime. The T4 checks used driver 550.54.15 with the CUDA 12.4 host toolkit through CUDA 12.x minor-version compatibility. Run from a shell with access to the GPU and use EGL for headless rendering. [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html), [LeRobot 0.7.1 LIBERO guide](https://huggingface.co/docs/lerobot/v0.7.1/libero)
+The root [project configuration](../pyproject.toml) and [lockfile](../uv.lock) pin **Python 3.13.18, LeRobot 0.7.1, PyTorch `2.14.1+cu126`, and torchvision `0.29.1+cu126`** for Linux x86-64. Use `uv run --locked python -m unittest discover -s tests` from the root for the unit tests. The experiment below uses a separate environment from the same lock because step 2 updates its installed LIBERO registry. For SmolVLA on the paper’s LIBERO-PRO subset, follow the [LIBERO-PRO runbook](libero-pro.md).
+
+The wheels supply the CUDA 12.6 runtime. The T4 checks used driver 550.54.15 with the CUDA 12.4 host toolkit through CUDA 12.x minor-version compatibility. Run from a shell with access to the GPU and use EGL for headless rendering. [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html) · [LeRobot 0.7.1 LIBERO guide](https://huggingface.co/docs/lerobot/v0.7.1/libero)
 
 ```bash
-uv venv --python 3.13 outputs/lerobot071-venv
-source outputs/lerobot071-venv/bin/activate
-uv pip install --link-mode=copy --torch-backend=cu126 'torch==2.14.1+cu126' \
-  'torchvision==0.29.1+cu126' 'lerobot[libero,smolvla,evaluation]==0.7.1' \
-  'hf-libero==0.1.6' openai
+UV_PROJECT_ENVIRONMENT=outputs/libero-soma/venv uv sync --locked
+source outputs/libero-soma/venv/bin/activate
 python -c 'import torch; x = torch.ones(1, device="cuda"); print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0), x.item())'
 
 export MUJOCO_GL=egl
-export LIBERO_CONFIG_PATH="$PWD/outputs/libero-config-071"
+export LIBERO_CONFIG_PATH="$PWD/outputs/libero-soma/libero-config"
 python -c 'from libero.libero import get_libero_path' </dev/null
 common=(
   --policy.path=lerobot/smolvla_libero --policy.device=cuda --policy.use_amp=false
@@ -28,8 +27,6 @@ python src/soma_eval.py "${common[@]}" --enable_soma=false \
 ```
 
 Check `outputs/t4-smoke/eval_info.json` and the video. The first run fetches the checkpoint and simulator assets. `--policy.load_vlm_weights=false` skips separate BF16 backbone initialization. The complete checkpoint supplies the backbone weights. These policy flags and camera names apply to the SmolVLA checkpoint above. For π₀ or π₀.₅, install the `pi` extra on LeRobot 0.7.1 and use the selected checkpoint's policy flags and camera names. [SmolVLA preprocessor](https://huggingface.co/lerobot/smolvla_libero/blob/main/policy_preprocessor.json), [LIBERO assets](https://huggingface.co/datasets/lerobot/libero-assets), [π₀ checkpoint](https://huggingface.co/lerobot/pi0_libero_base), [π₀.₅ checkpoint](https://huggingface.co/lerobot/pi05_libero_base)
-
-If the verification environment still exists, use `source /tmp/roboharness-modern/venv313/bin/activate`, `export HF_HOME=/tmp/roboharness-verify/hf`, and set `--policy.path=/tmp/roboharness-verify/models/smolvla` in `common` to reuse the cached assets and checkpoint.
 
 ## 2. Install the custom LIBERO tasks
 

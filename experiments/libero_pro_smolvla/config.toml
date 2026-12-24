@@ -1,0 +1,44 @@
+dataset = "zhouxueyang/LIBERO-Pro"
+dataset_revision = "c86fc3b8293185a6f373677018ff3e37f8391602"
+registry_revision = "eafdb809426b13153aa1e4c42d6601844217dfec"
+saved_states_per_task = 50
+episodes_per_task = 199
+cold_start_episodes_per_task = 10
+
+[evaluator]
+"policy.path" = "lerobot/smolvla_libero"
+"policy.pretrained_revision" = "1611e7bf8e0769ca05e39c7604fdee32a96dd82d"
+"policy.device" = "cuda"
+"policy.use_amp" = false
+"policy.load_vlm_weights" = false
+"env.type" = "libero"
+"env.max_parallel_tasks" = 1
+"env.control_mode" = "relative"
+"env.observation_height" = 256
+"env.observation_width" = 256
+"env.init_states" = true
+"env.hard_reset" = true
+"eval.batch_size" = 1
+"eval.use_async_envs" = false
+seed = 1000
+rename_map = { "observation.images.image" = "observation.images.camera1", "observation.images.image2" = "observation.images.camera2" }
+
+[suites.libero_spatial_swap]
+perturbation = "position"
+task_ids = [0, 1, 2, 4, 8]
+episode_length = 220
+
+[suites.libero_object_swap]
+perturbation = "position"
+task_ids = [0]
+episode_length = 280
+
+[suites.libero_spatial_task]
+perturbation = "task"
+task_ids = [0, 1, 2, 3, 5, 6, 7, 8, 9]
+episode_length = 220
+
+[suites.libero_object_task]
+perturbation = "task"
+task_ids = [0, 2, 3, 5, 9]
+episode_length = 280
